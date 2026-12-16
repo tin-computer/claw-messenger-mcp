@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.clawmessenger/claw-messenger",
+  "title": "Claw Messenger",
+  "description": "Send and receive iMessage, RCS and SMS from an AI agent. No Mac needed.",
+  "version": "0.2.0",
+  "websiteUrl": "https://www.clawmessenger.com/mcp",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@emotion-machine/claw-messenger-mcp",
+      "version": "0.2.0",
+      "transport": { "type": "stdio" },
+      "environmentVariables": [
+        {
+          "name": "CLAW_MESSENGER_API_KEY",
+          "description": "API key from the Claw Messenger dashboard",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

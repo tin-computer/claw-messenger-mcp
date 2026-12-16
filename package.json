@@ -1,0 +1,48 @@
+{
+  "name": "@emotion-machine/claw-messenger-mcp",
+  "version": "0.2.0",
+  "mcpName": "com.clawmessenger/claw-messenger",
+  "description": "MCP server for Claw Messenger, a managed, Mac-free iMessage, RCS, and SMS API for AI agents.",
+  "keywords": [
+    "mcp",
+    "modelcontextprotocol",
+    "imessage",
+    "imessage-api",
+    "sms",
+    "rcs",
+    "ai-agents",
+    "send-imessage",
+    "text-message",
+    "no-mac"
+  ],
+  "license": "MIT",
+  "author": "Emotion Machine",
+  "homepage": "https://www.clawmessenger.com",
+  "type": "module",
+  "bin": {
+    "claw-messenger-mcp": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"require('fs').chmodSync('dist/index.js', 0o755)\"",
+    "start": "node dist/index.js",
+    "test": "npm run build && node --test test/server.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.10",
+    "typescript": "^5.6.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
