@@ -19,6 +19,12 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import WebSocket from "ws";
 import { attachEventsSupport } from "./events.js";
+import { runInit } from "./init.js";
+
+if (process.argv[2] === "init") {
+  const exitCode = await runInit(process.argv.slice(3));
+  process.exit(exitCode);
+}
 
 // From the env, or from a free test. A free test's key stays in this variable:
 // it is never written to disk or put in a tool result.

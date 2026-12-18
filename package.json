@@ -34,7 +34,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"require('fs').chmodSync('dist/index.js', 0o755)\"",
     "start": "node dist/index.js",
-    "test": "npm run build && node --test test/server.test.mjs"
+    "test": "npm run build && node --test test/server.test.mjs test/init.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

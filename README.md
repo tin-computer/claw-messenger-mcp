@@ -19,6 +19,27 @@ iMessage, RCS, and SMS API for AI agents.
 | `list_contacts` | List registered contacts. |
 | `check_readiness` | Verify the key, plan, and listener are ready before the first send. |
 
+## Quick setup (`init`)
+
+Configure your coding agent, add Codex auto-approval for `send_text_message`,
+and append the proactive texting habit rule to `CLAUDE.md` / `AGENTS.md` in one
+command:
+
+```bash
+npx -y @emotion-machine/claw-messenger-mcp init --phone +15551234567
+```
+
+It auto-detects installed clients (Claude Code, Codex, Cursor, Antigravity) and
+works without an API key so you can start the 20-message no-card free test right
+away. Common flags:
+
+- `--client claude|codex|cursor|agy|all`: pick specific client(s) instead of auto-detecting
+- `--phone +1...`: your E.164 phone number for the habit rule
+- `--api-key cm_live_...`: optional API key (omit for the free test)
+- `--project-dir <dir>`: directory for `CLAUDE.md` / `AGENTS.md` (default: current directory)
+- `--dry-run`: preview planned edits without writing files
+- `--no-habit`: skip updating `CLAUDE.md` / `AGENTS.md`
+
 ## Setup
 
 1. Sign up at [clawmessenger.com](https://www.clawmessenger.com/sign-up) (7-day
