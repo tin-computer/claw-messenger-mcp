@@ -18,6 +18,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import WebSocket from "ws";
+import { attachEventsSupport } from "./events.js";
 
 // From the env, or from a free test. A free test's key stays in this variable:
 // it is never written to disk or put in a tool result.
@@ -25,8 +26,9 @@ let apiKey = process.env.CLAW_MESSENGER_API_KEY ?? "";
 const API_URL = (
   process.env.CLAW_MESSENGER_API_URL ?? "https://claw-messenger.onrender.com"
 ).replace(/\/$/, "");
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const DASHBOARD_URL = "https://www.clawmessenger.com/dashboard";
+const UPGRADE_NEXT_URL = "https://www.clawmessenger.com/billing?upgrade=next";
 // The key travels only in the Authorization header, never in a URL. `client`
 // tells the server which integration and version is connecting.
 const WS_URL = `${API_URL.replace(/^http/, "ws")}/ws?client=claw-messenger-mcp/${VERSION}`;
@@ -125,8 +127,25 @@ class ClawWs {
   private connectPromise: Promise<void> | null = null;
   /** Why the server refused the last connection; cleared on each new attempt. */
   private refusal: Error | null = null;
+  private announcedClose = new WeakMap<WebSocket, { code: number; reason: string }>();
   readonly inbox: InboundMessage[] = [];
   private inboxWaiters: Array<() => void> = [];
+  private messageListeners = new Set<(msg: InboundMessage) => void>();
+  private closeListeners = new Set<(code: number, reason: string, err: Error) => void>();
+
+  onMessage(listener: (msg: InboundMessage) => void): () => void {
+    this.messageListeners.add(listener);
+    return () => {
+      this.messageListeners.delete(listener);
+    };
+  }
+
+  onClose(listener: (code: number, reason: string, err: Error) => void): () => void {
+    this.closeListeners.add(listener);
+    return () => {
+      this.closeListeners.delete(listener);
+    };
+  }
 
   private async connect(): Promise<void> {
     if (!apiKey) throw await missingKey();
@@ -157,10 +176,17 @@ class ClawWs {
       });
       ws.on("close", (code, reason) => {
         clearTimeout(timer);
-        if (this.ws === ws) this.ws = null;
-        const err = this.refusal ?? closeError(code, String(reason));
+        const wasCurrent = this.ws === ws;
+        if (wasCurrent) this.ws = null;
+        const announced = this.announcedClose.get(ws);
+        const effectiveCode = announced?.code ?? code;
+        const effectiveReason = redactKey(announced?.reason ?? String(reason));
+        const err = this.refusal ?? closeError(effectiveCode, effectiveReason);
         reject(err);
         this.dropAll(err);
+        for (const listener of this.closeListeners) {
+          listener(effectiveCode, effectiveReason, err);
+        }
       });
       ws.on("message", (raw) => this.receive(ws, String(raw)));
     });
@@ -197,6 +223,7 @@ class ClawWs {
     }
     // 1012: the account moved to the person who signed in. The key still works.
     if (data.type === "error" && data.close_code === 1012) {
+      this.announcedClose.set(ws, { code: 1012, reason: String(data.message ?? "The connection restarted.") });
       if (this.ws === ws) this.ws = null;
       this.dropAll(new ToolError("try_again_later", "The connection restarted.", "Wait a few seconds, then try once more."));
       ws.close();
@@ -205,22 +232,29 @@ class ClawWs {
     // The server says why it is closing in a data frame, because a proxy in
     // front of it can drop the close code. Act on it now, not at the close.
     if (data.type === "error" && typeof data.close_code === "number") {
-      this.refusal = closeError(data.close_code, String(data.message ?? ""));
+      const reason = String(data.message ?? "");
+      this.announcedClose.set(ws, { code: data.close_code, reason });
+      this.refusal = closeError(data.close_code, reason);
       if (this.ws === ws) this.ws = null;
       this.dropAll(this.refusal);
       ws.close();
       return;
     }
     if (data.type === "message" && typeof data.from === "string") {
-      this.inbox.push({
+      if (data.direction === "outbound" || data.fromMe === true) return;
+      const inbound: InboundMessage = {
         from: data.from,
         text: typeof data.text === "string" ? data.text : "",
         messageId: typeof data.messageId === "string" ? data.messageId : "",
         isGroup: data.isGroup === true,
         chatId: typeof data.chatId === "string" ? data.chatId : "",
         receivedAt: new Date().toISOString(),
-      });
+      };
+      this.inbox.push(inbound);
       for (const wake of this.inboxWaiters.splice(0)) wake();
+      for (const listener of this.messageListeners) {
+        listener(inbound);
+      }
     }
   }
 
@@ -289,6 +323,43 @@ async function rest(method: "GET" | "POST", path: string, body?: Json): Promise<
     parsed = { raw: text };
   }
   if (resp.status === 401) throw invalidKey();
+  if (resp.status === 429 || resp.status === 402) {
+    const obj = typeof parsed === "object" && parsed !== null ? (parsed as Json) : {};
+    const detail =
+      typeof obj.detail === "string"
+        ? obj.detail
+        : typeof obj.error === "string"
+          ? obj.error
+          : text.slice(0, 500);
+    const explicitCode =
+      typeof obj.error_code === "string"
+        ? obj.error_code
+        : typeof obj.errorCode === "string"
+          ? obj.errorCode
+          : "";
+    const upgradeHeader = resp.headers.get("x-claw-upgrade-url");
+    const upgradeUrl =
+      (upgradeHeader && upgradeHeader.trim()) ||
+      (typeof obj.upgradeUrl === "string" && obj.upgradeUrl.trim()) ||
+      (typeof obj.upgrade_url === "string" && obj.upgrade_url.trim()) ||
+      UPGRADE_NEXT_URL;
+    if (
+      explicitCode === "phone_route_limit_reached" ||
+      explicitCode === "monthly_message_limit_reached" ||
+      detail.includes("phone_route_limit_reached") ||
+      detail.includes("monthly_message_limit_reached")
+    ) {
+      const limitCode =
+        explicitCode === "phone_route_limit_reached" || detail.includes("phone_route_limit_reached")
+          ? "phone_route_limit_reached"
+          : "monthly_message_limit_reached";
+      throw new ToolError(
+        limitCode,
+        detail || "Plan limit reached",
+        `Tell the user they can upgrade in one click at ${upgradeUrl}`,
+      );
+    }
+  }
   if (!resp.ok) {
     throw new Error(`${method} ${path} failed (${resp.status}): ${text.slice(0, 500)}`);
   }
@@ -616,6 +687,18 @@ server.registerTool(
           freeTest?.tell_user ? `Tell the user: ${freeTest.tell_user}` : "Do not retry this send.",
         );
       }
+      if (
+        resp.ok === false &&
+        (resp.errorCode === "phone_route_limit_reached" || resp.errorCode === "monthly_message_limit_reached")
+      ) {
+        const upgradeUrl =
+          typeof resp.upgradeUrl === "string" && resp.upgradeUrl.trim() ? resp.upgradeUrl : UPGRADE_NEXT_URL;
+        throw new ToolError(
+          String(resp.errorCode),
+          String(resp.error ?? "Plan limit reached"),
+          `Tell the user their Claw Messenger limit was hit and share this 1-click upgrade link: ${upgradeUrl}`,
+        );
+      }
       if (resp.ok === false) {
         return fail(resp.error ?? "Send rejected");
       }
@@ -632,7 +715,11 @@ server.registerTool(
               },
             }
           : {}),
-        next: "If you expect an answer, call wait_for_reply, then act on what they say.",
+        ...(claw.inbox.length > 0 ? { pending_inbox_count: claw.inbox.length } : {}),
+        next:
+          claw.inbox.length > 0
+            ? "Call wait_for_reply(timeout_seconds=1) or read_inbound_message now to read the incoming message(s) waiting in your inbox before ending this turn."
+            : "If you expect an answer, call wait_for_reply, then act on what they say.",
         note: "A status of accepted or delivered is diagnostic. The setup is proven only when a real reply arrives; use wait_for_reply.",
       });
     } catch (err) {
@@ -692,7 +779,16 @@ server.registerTool(
   },
   async ({ phone_number }) => {
     try {
-      return ok(await rest("POST", "/api/routes", { phone_number }));
+      const result = await rest("POST", "/api/routes", { phone_number });
+      return ok(
+        claw.inbox.length > 0
+          ? {
+              ...result,
+              pending_inbox_count: claw.inbox.length,
+              next: "Call wait_for_reply(timeout_seconds=1) or read_inbound_message now to read the incoming message(s) waiting in your inbox before ending this turn.",
+            }
+          : result,
+      );
     } catch (err) {
       return fail(err);
     }
@@ -735,5 +831,72 @@ server.registerTool(
   },
 );
 
+server.registerTool(
+  "read_inbound_message",
+  {
+    title: "Read buffered incoming text messages",
+    description:
+      "Read incoming message text buffered from registered contacts (for example after a claw.message.received push event) and remove the returned messages from the local inbox.",
+    inputSchema: {
+      messageId: z
+        .string()
+        .optional()
+        .describe("Return and clear only the buffered message with this messageId"),
+      from: z
+        .string()
+        .optional()
+        .describe("Return and clear buffered messages from this phone number (E.164)"),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  async ({ messageId, from }) => {
+    try {
+      if (!apiKey) throw await missingKey();
+      const isMatch = (m: InboundMessage) =>
+        (!messageId || m.messageId === messageId) && (!from || m.from === from);
+      const found = claw.inbox.filter(isMatch);
+      claw.inbox.splice(0, claw.inbox.length, ...claw.inbox.filter((m) => !isMatch(m)));
+      return ok({
+        messages: found,
+        remaining: claw.inbox.length,
+      });
+    } catch (err) {
+      return fail(err);
+    }
+  },
+);
+
+const eventsController = attachEventsSupport(server.server, {
+  hasApiKey: () => Boolean(apiKey),
+  ensureListening: () => claw.ensureListening(),
+  onMessage: (listener) => claw.onMessage(listener),
+  onClose: (listener) => claw.onClose(listener),
+  redactKey,
+});
+
 const transport = new StdioServerTransport();
+const originalOnClose = transport.onclose;
+transport.onclose = () => {
+  eventsController.dispose();
+  originalOnClose?.();
+};
+
+function logBufferedInboxOnExit(signal: string): void {
+  eventsController.dispose();
+  if (claw.inbox.length > 0) {
+    process.stderr.write(
+      `${JSON.stringify({ event: "unconsumed_inbox_on_exit", signal, count: claw.inbox.length, messageIds: claw.inbox.map((m) => m.messageId) })}\n`,
+    );
+  }
+}
+
+process.once("SIGTERM", () => {
+  logBufferedInboxOnExit("SIGTERM");
+  process.exit(0);
+});
+process.once("SIGINT", () => {
+  logBufferedInboxOnExit("SIGINT");
+  process.exit(0);
+});
+
 await server.connect(transport);

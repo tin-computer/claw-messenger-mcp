@@ -3,13 +3,17 @@
   "name": "com.clawmessenger/claw-messenger",
   "title": "Claw Messenger",
   "description": "Send and receive iMessage, RCS and SMS from an AI agent. No Mac needed.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "websiteUrl": "https://www.clawmessenger.com/mcp",
+  "repository": {
+    "url": "https://github.com/tin-computer/claw-messenger-mcp",
+    "source": "github"
+  },
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@emotion-machine/claw-messenger-mcp",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "transport": { "type": "stdio" },
       "environmentVariables": [
         {

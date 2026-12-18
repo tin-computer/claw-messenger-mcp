@@ -20,6 +20,9 @@ export function startMock({ port = 0, replyDelayMs = 200, log = () => {}, freeTe
     ...(messagesLeft <= 5 ? { tell_user: `${messagesLeft} free Claw Messenger messages left. Pick a plan: ${claimUrl}` } : {}),
   });
   let connections = 0;
+  let totalConnections = 0;
+  let routeLimitError = false;
+  let sendLimitError = null;
   const keyOk = (req) => {
     const auth = req.headers.authorization ?? "";
     const key = auth.startsWith("Bearer ")
@@ -33,8 +36,8 @@ export function startMock({ port = 0, replyDelayMs = 200, log = () => {}, freeTe
     req.on("end", () => {
       const path = new URL(req.url, "http://x").pathname;
       log({ http: `${req.method} ${path}`, body });
-      const send = (status, payload) => {
-        res.writeHead(status, { "Content-Type": "application/json" });
+      const send = (status, payload, extraHeaders = {}) => {
+        res.writeHead(status, { "Content-Type": "application/json", ...extraHeaders });
         res.end(JSON.stringify(payload));
       };
       if (path.startsWith("/api/public/free-test")) {
@@ -66,6 +69,16 @@ export function startMock({ port = 0, replyDelayMs = 200, log = () => {}, freeTe
       }
       if (!keyOk(req)) return send(401, { detail: "Invalid API key" });
       if (path === "/api/routes" && req.method === "POST") {
+        if (routeLimitError) {
+          return send(
+            429,
+            {
+              detail:
+                "phone_route_limit_reached: Your Base plan includes 1 registered contact and you have 1.",
+            },
+            { "X-Claw-Upgrade-Url": "https://www.clawmessenger.com/billing?upgrade=next" },
+          );
+        }
         const { phone_number } = JSON.parse(body);
         const already = routes.some((r) => r.phone_number === phone_number);
         if (!already) routes.push({ phone_number });
@@ -79,7 +92,19 @@ export function startMock({ port = 0, replyDelayMs = 200, log = () => {}, freeTe
         return send(200, { code: "claw-guest23", poll_token: "guest-poll", text_to: "+15555550100", expires_at: "2027-01-01T00:00:00+00:00" });
       }
       if (path === "/api/free-test") {
-        const onTest = req.headers.authorization === `Bearer ${FREE_TEST_KEY}`;
+        if (sendLimitError) {
+        ws.send(
+          JSON.stringify({
+            id: m.id,
+            ok: false,
+            error: sendLimitError.error,
+            errorCode: sendLimitError.errorCode,
+            ...(sendLimitError.upgradeUrl ? { upgradeUrl: sendLimitError.upgradeUrl } : {}),
+          }),
+        );
+        return;
+      }
+      const onTest = req.headers.authorization === `Bearer ${FREE_TEST_KEY}`;
         return send(200, { free_test: onTest ? testInfo() : null, offer: null });
       }
       if (path === "/api/agent/readiness") {
@@ -103,12 +128,25 @@ export function startMock({ port = 0, replyDelayMs = 200, log = () => {}, freeTe
       return;
     }
     connections += 1;
+    totalConnections += 1;
     ws.on("close", () => (connections -= 1));
     ws.on("message", (raw) => {
       const m = JSON.parse(String(raw));
       if (m.type !== "send") return;
       sent.push({ to: m.to });
       log({ send: { to: m.to, text: m.parts?.[0]?.value } });
+      if (sendLimitError) {
+        ws.send(
+          JSON.stringify({
+            id: m.id,
+            ok: false,
+            error: sendLimitError.error,
+            errorCode: sendLimitError.errorCode,
+            ...(sendLimitError.upgradeUrl ? { upgradeUrl: sendLimitError.upgradeUrl } : {}),
+          }),
+        );
+        return;
+      }
       const onTest = req.headers.authorization === `Bearer ${FREE_TEST_KEY}`;
       if (onTest && messagesLeft === 0) {
         const error = `free_test_ended: the free Claw Messenger messages are used up. Pick a plan at ${claimUrl}`;
@@ -126,8 +164,24 @@ export function startMock({ port = 0, replyDelayMs = 200, log = () => {}, freeTe
     http.listen(port, "127.0.0.1", () =>
       resolve({
         sent,
+        getConnections: () => connections,
+        getTotalConnections: () => totalConnections,
         textCode: (result = "confirmed") => (outcome = result),
         setMessagesLeft: (n) => (messagesLeft = n),
+        setRouteLimitError: (enabled) => (routeLimitError = enabled),
+        setSendLimitError: (err) => (sendLimitError = err),
+        pushInbound: (frame) => {
+          const payload = JSON.stringify({ type: "message", ...frame });
+          for (const c of wss.clients) {
+            if (c.readyState === 1) c.send(payload);
+          }
+        },
+        closeAll: (code, reason) => {
+          for (const c of wss.clients) {
+            c.send(JSON.stringify({ type: "error", message: reason, close_code: code }));
+            c.close(code, reason);
+          }
+        },
         moveAccount: () => {
           for (const c of wss.clients) {
             c.send(JSON.stringify({ type: "error", message: "Account moved. Reconnecting.", close_code: 1012 }));

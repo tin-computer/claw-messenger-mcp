@@ -1,6 +1,6 @@
 {
   "name": "@emotion-machine/claw-messenger-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "mcpName": "com.clawmessenger/claw-messenger",
   "description": "MCP server for Claw Messenger, a managed, Mac-free iMessage, RCS, and SMS API for AI agents.",
   "keywords": [
@@ -18,6 +18,10 @@
   "license": "MIT",
   "author": "Emotion Machine",
   "homepage": "https://www.clawmessenger.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tin-computer/claw-messenger-mcp.git"
+  },
   "type": "module",
   "bin": {
     "claw-messenger-mcp": "dist/index.js"
